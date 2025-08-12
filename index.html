@@ -2,55 +2,46 @@
 <html lang="de">
 <head>
   <meta charset="utf-8" />
-  <title>Brandenburg – Historische WMS‑Layer</title>
+  <title>Brandenburg – Historische WMS-Layer (Lazy Load)</title>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
 
-  <!-- Leaflet CSS & JS (ohne SRI‑Hashes) -->
+  <!-- Leaflet -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
-  <!-- Tailwind CDN (nur Demo) -->
+  <!-- Tailwind (nur Demo) -->
   <script src="https://cdn.tailwindcss.com"></script>
 
   <style>
     html, body, #map { height: 100%; margin: 0; }
-    /* Panel‑Stil */
     .control-panel {
-      position: absolute;
-      top: 1rem;
-      right: 1rem;
-      z-index: 1000;
-      width: 260px;
-      max-height: 88vh;
-      overflow-y: auto;
-      background: rgba(255,255,255,0.92);
-      backdrop-filter: blur(4px);
-      border-radius: 0.5rem;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+      position: absolute; top: 1rem; right: 1rem; z-index: 1000;
+      width: 260px; max-height: 88vh; overflow-y: auto;
+      background: rgba(255,255,255,0.92); backdrop-filter: blur(4px);
+      border-radius: 0.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.15);
     }
-    @media (max-width: 640px) { /* Smartphones */
-      .control-panel { width: 90vw; right: 5vw; }
-    }
+    @media (max-width: 640px) { .control-panel { width: 90vw; right: 5vw; } }
     .control-panel h2 { font-size: 1rem; font-weight: 600; margin: 0.75rem 1rem; }
     .layer-item { padding: 0.5rem 1rem; border-top: 1px solid #e5e7eb; }
     .layer-item:first-of-type { border-top: none; }
     .layer-item label { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.875rem; font-weight: 500; }
     .layer-item input[type="range"] { width: 100%; }
+    .hint { font-size: 0.75rem; color: #6b7280; }
   </style>
 </head>
 <body class="select-none">
 
-  <!-- Toggle‑Button nur auf Mobile sichtbar -->
+  <!-- Toggle-Button nur auf Mobile sichtbar -->
   <button id="toggle" class="absolute top-4 left-4 z-[1100] bg-white/90 backdrop-blur px-3 py-2 rounded shadow md:hidden">Layer</button>
 
   <div id="map"></div>
   <div id="panel" class="control-panel hidden md:block">
-    <h2>Deckkraft</h2>
+    <h2>Deckkraft (Layer werden erst beim Bewegen geladen)</h2>
   </div>
 
 <script>
 /* ===============================
-   WMS‑Dienst‑Liste
+   WMS-Dienst-Liste
 =============================== */
 const wmsServices = [
   { n: "Laserscandaten 2008-2012",         u: "https://isk.geobasis-bb.de/mapproxy/laserscandaten_2008_2012/service/wms?" },
@@ -80,44 +71,90 @@ const wmsServices = [
 const map = L.map('map').setView([52.5, 13.3], 8);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19,
-  attribution: '© OpenStreetMap‑Mitwirkende'
+  attribution: '© OpenStreetMap-Mitwirkende'
 }).addTo(map);
 
-/* Utility: ersten Layernamen holen */
+/* Utility: ersten Layernamen holen – nur bei Bedarf (Lazy) */
 async function fetchFirstLayerName(baseUrl) {
-  try {
-    const url = `${baseUrl}${baseUrl.includes('?') ? '' : '?'}service=WMS&request=GetCapabilities&version=1.3.0`;
-    const xml = await (await fetch(url)).text();
-    const doc = new DOMParser().parseFromString(xml, 'text/xml');
-    const node = doc.querySelector('Layer > Name');
-    return node ? node.textContent.trim() : null;
-  } catch (e) {
-    console.warn('Capabilities nicht abrufbar:', baseUrl, e);
-    return null;
-  }
+  const url = `${baseUrl}${baseUrl.includes('?') ? '' : '?'}service=WMS&request=GetCapabilities&version=1.3.0`;
+  const xml = await (await fetch(url)).text();
+  const doc = new DOMParser().parseFromString(xml, 'text/xml');
+  const node = doc.querySelector('Layer > Name');
+  return node ? node.textContent.trim() : null;
 }
 
-/* Layer & Slider anlegen */
-(async () => {
-  const panel = document.getElementById('panel');
-  for (const svc of wmsServices) {
-    const layerName = await fetchFirstLayerName(svc.u);
-    if (!layerName) continue;
+/* Layer-Registry: pro Dienst merken wir Instanz, Layername & Ladezustand */
+const registry = new Map(); // key=url, value={layer:null|TileLayer, name:null|string, loading:false}
 
-    const layer = L.tileLayer.wms(svc.u, { layers: layerName, format:'image/png', transparent:true, opacity:0 }).addTo(map);
+/* UI aufbauen – ohne WMS anzulegen */
+(function initPanel() {
+  const panel = document.getElementById('panel');
+
+  wmsServices.forEach(svc => {
+    registry.set(svc.u, { layer: null, name: null, loading: false });
 
     const div = document.createElement('div');
     div.className = 'layer-item';
-    div.innerHTML = `<label><span>${svc.n}</span><input type="range" min="0" max="1" step="0.1" value="0"></label>`;
-    div.querySelector('input').addEventListener('input', e => layer.setOpacity(parseFloat(e.target.value)));
+    div.innerHTML = `
+      <label>
+        <span>${svc.n}</span>
+        <input type="range" min="0" max="1" step="0.1" value="0" aria-label="Deckkraft für ${svc.n}">
+      </label>
+      <div class="hint">Wird geladen, sobald der Regler &gt; 0 ist.</div>
+    `;
+    const slider = div.querySelector('input');
+
+    slider.addEventListener('input', async (e) => {
+      const v = parseFloat(e.target.value);
+      const rec = registry.get(svc.u);
+
+      // 1) Auf 0 -> Layer entfernen (falls vorhanden)
+      if (v === 0) {
+        if (rec.layer) {
+          map.removeLayer(rec.layer);
+          rec.layer = null;
+        }
+        return;
+      }
+
+      // 2) >0 und noch kein Layer -> jetzt lazy laden/erzeugen
+      if (!rec.layer && !rec.loading) {
+        try {
+          rec.loading = true;
+          if (!rec.name) {
+            rec.name = await fetchFirstLayerName(svc.u);
+            if (!rec.name) {
+              rec.loading = false;
+              console.warn('Kein WMS-Layername gefunden für', svc.u);
+              return;
+            }
+          }
+          rec.layer = L.tileLayer.wms(svc.u, {
+            layers: rec.name,
+            format: 'image/png',
+            transparent: true,
+            opacity: v
+          });
+          rec.layer.addTo(map);
+        } catch (err) {
+          console.error('WMS konnte nicht geladen werden:', svc.u, err);
+        } finally {
+          rec.loading = false;
+        }
+      } else if (rec.layer) {
+        // 3) Layer existiert -> nur Deckkraft setzen
+        rec.layer.setOpacity(v);
+      }
+    });
+
     panel.appendChild(div);
-  }
+  });
 })();
 
-/* Toggle‑Button – Panel ein/aus blenden (Mobile) */
-const toggleBtn = document.getElementById('toggle');
-const panelEl = document.getElementById('panel');
-toggleBtn.addEventListener('click', ()=> panelEl.classList.toggle('hidden'));
+/* Toggle-Button – Panel ein/aus blenden (Mobile) */
+document.getElementById('toggle').addEventListener('click', () =>
+  document.getElementById('panel').classList.toggle('hidden')
+);
 </script>
 </body>
 </html>
