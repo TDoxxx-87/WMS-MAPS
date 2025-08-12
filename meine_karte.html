@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <title>Brandenburg – Historische WMS‑Layer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <!-- Leaflet CSS & JS (ohne SRI‑Hashes) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <!-- Tailwind CDN (nur Demo) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <style>
+    html, body, #map { height: 100%; margin: 0; }
+    /* Panel‑Stil */
+    .control-panel {
+      position: absolute;
+      top: 1rem;
+      right: 1rem;
+      z-index: 1000;
+      width: 260px;
+      max-height: 88vh;
+      overflow-y: auto;
+      background: rgba(255,255,255,0.92);
+      backdrop-filter: blur(4px);
+      border-radius: 0.5rem;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+    }
+    @media (max-width: 640px) { /* Smartphones */
+      .control-panel { width: 90vw; right: 5vw; }
+    }
+    .control-panel h2 { font-size: 1rem; font-weight: 600; margin: 0.75rem 1rem; }
+    .layer-item { padding: 0.5rem 1rem; border-top: 1px solid #e5e7eb; }
+    .layer-item:first-of-type { border-top: none; }
+    .layer-item label { display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.875rem; font-weight: 500; }
+    .layer-item input[type="range"] { width: 100%; }
+  </style>
+</head>
+<body class="select-none">
+
+  <!-- Toggle‑Button nur auf Mobile sichtbar -->
+  <button id="toggle" class="absolute top-4 left-4 z-[1100] bg-white/90 backdrop-blur px-3 py-2 rounded shadow md:hidden">Layer</button>
+
+  <div id="map"></div>
+  <div id="panel" class="control-panel hidden md:block">
+    <h2>Deckkraft</h2>
+  </div>
+
+<script>
+/* ===============================
+   WMS‑Dienst‑Liste
+=============================== */
+const wmsServices = [
+  { n: "Laserscandaten 2008-2012",         u: "https://isk.geobasis-bb.de/mapproxy/laserscandaten_2008_2012/service/wms?" },
+  { n: "bDOM 2020-2022",                   u: "https://isk.geobasis-bb.de/mapproxy/bdom20202022/service/wms?" },
+  { n: "bDOM 2017-2019",                   u: "https://isk.geobasis-bb.de/mapproxy/bdom20172019/service/wms?" },
+  { n: "DGM (aktuell)",                    u: "https://isk.geobasis-bb.de/mapproxy/dgm/service/wms?" },
+  { n: "DGM 2014-2021",                    u: "https://isk.geobasis-bb.de/mapproxy/dgm_2014_2021/service/wms?" },
+  { n: "DGM 2002-2015",                    u: "https://isk.geobasis-bb.de/mapproxy/dgm_2002_2015/service/wms?" },
+  { n: "DOP20rgbi 2019-2021",              u: "https://isk.geobasis-bb.de/mapproxy/dop20_2019_2021/service/wms?" },
+  { n: "DOP20rgbi 2016-2018",              u: "https://isk.geobasis-bb.de/mapproxy/dop20_2016_2018/service/wms?" },
+  { n: "DOP20rgbi 2013-2015",              u: "https://isk.geobasis-bb.de/mapproxy/dop20_2013_2015/service/wms?" },
+  { n: "DOP20rgbi 2009-2012",              u: "https://isk.geobasis-bb.de/mapproxy/dop20_2009_2012/service/wms?" },
+  { n: "DOP20c 2005-2010",                 u: "https://isk.geobasis-bb.de/mapproxy/dop20_2005_2010/service/wms?" },
+  { n: "DOP40g 2001-2009",                 u: "https://isk.geobasis-bb.de/mapproxy/dop40g_2001_2009/service/wms?" },
+  { n: "DOP50g 1992-1997",                 u: "https://isk.geobasis-bb.de/mapproxy/dop50g_1992_1997/service/wms?" },
+  { n: "DOP100g 2001-2005",                u: "https://isk.geobasis-bb.de/mapproxy/dop100g_2001_2005/service/wms?" },
+  { n: "DOP100g 1953",                     u: "https://isk.geobasis-bb.de/mapproxy/dop100g_1953/service/wms?" },
+  { n: "DTK10 1986-2000",                  u: "https://isk.geobasis-bb.de/mapproxy/dtk10farbe/service/wms?" },
+  { n: "DTK25 1989-1999",                  u: "https://isk.geobasis-bb.de/mapproxy/dtk25farbe/service/wms?" },
+  { n: "DTSK25 1990-2001",                 u: "https://isk.geobasis-bb.de/mapproxy/dtsk25_1990_2001/service/wms?" },
+  { n: "DTK50 1993-2005",                  u: "https://isk.geobasis-bb.de/mapproxy/dtk50farbe/service/wms?" },
+  { n: "DTK100 1987-2004",                 u: "https://isk.geobasis-bb.de/mapproxy/dtk100farbe/service/wms?" },
+  { n: "Schmettausches Kartenwerk 1767-1787", u: "https://isk.geobasis-bb.de/mapproxy/schmettau/service/wms?" }
+];
+
+/* Grundkarte */
+const map = L.map('map').setView([52.5, 13.3], 8);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '© OpenStreetMap‑Mitwirkende'
+}).addTo(map);
+
+/* Utility: ersten Layernamen holen */
+async function fetchFirstLayerName(baseUrl) {
+  try {
+    const url = `${baseUrl}${baseUrl.includes('?') ? '' : '?'}service=WMS&request=GetCapabilities&version=1.3.0`;
+    const xml = await (await fetch(url)).text();
+    const doc = new DOMParser().parseFromString(xml, 'text/xml');
+    const node = doc.querySelector('Layer > Name');
+    return node ? node.textContent.trim() : null;
+  } catch (e) {
+    console.warn('Capabilities nicht abrufbar:', baseUrl, e);
+    return null;
+  }
+}
+
+/* Layer & Slider anlegen */
+(async () => {
+  const panel = document.getElementById('panel');
+  for (const svc of wmsServices) {
+    const layerName = await fetchFirstLayerName(svc.u);
+    if (!layerName) continue;
+
+    const layer = L.tileLayer.wms(svc.u, { layers: layerName, format:'image/png', transparent:true, opacity:0 }).addTo(map);
+
+    const div = document.createElement('div');
+    div.className = 'layer-item';
+    div.innerHTML = `<label><span>${svc.n}</span><input type="range" min="0" max="1" step="0.1" value="0"></label>`;
+    div.querySelector('input').addEventListener('input', e => layer.setOpacity(parseFloat(e.target.value)));
+    panel.appendChild(div);
+  }
+})();
+
+/* Toggle‑Button – Panel ein/aus blenden (Mobile) */
+const toggleBtn = document.getElementById('toggle');
+const panelEl = document.getElementById('panel');
+toggleBtn.addEventListener('click', ()=> panelEl.classList.toggle('hidden'));
+</script>
+</body>
+</html>
